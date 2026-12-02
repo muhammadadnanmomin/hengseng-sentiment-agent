@@ -1,0 +1,11 @@
+pandas
+numpy
+requests
+python-dotenv
+streamlit
+yfinance
+scikit-learn
+xgboost
+plotly
+exa-py
+apify-client

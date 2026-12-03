@@ -13,80 +13,157 @@ from sklearn.metrics import (
 ROOT = Path(__file__).resolve().parents[1]
 
 INPUT_FILE = ROOT / "data" / "processed" / "baseline_predictions.csv"
+OUTPUT_FILE = ROOT / "data" / "processed" / "per_stock_evaluation.csv"
+
+
+def calculate_metrics(actual, predicted):
+    mae = mean_absolute_error(actual, predicted)
+
+    rmse = np.sqrt(
+        mean_squared_error(actual, predicted)
+    )
+
+    actual_direction = np.asarray(actual) > 0
+    predicted_direction = np.asarray(predicted) > 0
+
+    direction_accuracy = (
+        actual_direction == predicted_direction
+    ).mean() * 100
+
+    return mae, rmse, direction_accuracy
 
 
 def main():
     print("\nPER-STOCK BASELINE EVALUATION")
-    print("=" * 65)
+    print("=" * 75)
 
     df = pd.read_csv(INPUT_FILE)
 
+    required_columns = [
+        "ticker",
+        "asset_name",
+        "next_return",
+        "baseline_prediction",
+        "model_prediction",
+        "gradient_prediction",
+        "majority_direction_prediction",
+    ]
+
+    missing = [
+        column for column in required_columns
+        if column not in df.columns
+    ]
+
+    if missing:
+        raise ValueError(f"Missing columns: {missing}")
+
+    df = df.dropna(
+        subset=[
+            "next_return",
+            "baseline_prediction",
+            "model_prediction",
+            "gradient_prediction",
+            "majority_direction_prediction",
+        ]
+    ).copy()
+
     results = []
 
-    for ticker, group in df.groupby("ticker") if "ticker" in df.columns else []:
-        pass
-
-    # The prediction file currently contains asset_name rather than ticker.
-    for asset_name, group in df.groupby("asset_name"):
+    for ticker, group in df.groupby("ticker"):
 
         actual = group["next_return"]
+
         baseline = group["baseline_prediction"]
-        predicted = group["model_prediction"]
+        majority = group["majority_direction_prediction"]
+        random_forest = group["model_prediction"]
+        gradient = group["gradient_prediction"]
 
-        baseline_mae = mean_absolute_error(actual, baseline)
-        model_mae = mean_absolute_error(actual, predicted)
-
-        baseline_rmse = np.sqrt(
-            mean_squared_error(actual, baseline)
+        baseline_metrics = calculate_metrics(
+            actual, baseline
         )
 
-        model_rmse = np.sqrt(
-            mean_squared_error(actual, predicted)
+        majority_metrics = calculate_metrics(
+            actual, majority
         )
 
-        actual_direction = actual > 0
-        model_direction = predicted > 0
+        rf_metrics = calculate_metrics(
+            actual, random_forest
+        )
 
-        baseline_direction = baseline > 0
-
-        baseline_accuracy = (
-            actual_direction == baseline_direction
-        ).mean() * 100
-
-        model_accuracy = (
-            actual_direction == model_direction
-        ).mean() * 100
+        gradient_metrics = calculate_metrics(
+            actual, gradient
+        )
 
         results.append({
-            "asset": asset_name,
+            "ticker": ticker,
+            "asset": group["asset_name"].iloc[0],
             "test_records": len(group),
-            "baseline_MAE": baseline_mae,
-            "model_MAE": model_mae,
-            "baseline_RMSE": baseline_rmse,
-            "model_RMSE": model_rmse,
-            "baseline_direction_%": baseline_accuracy,
-            "model_direction_%": model_accuracy,
+
+            "zero_MAE": baseline_metrics[0],
+            "zero_RMSE": baseline_metrics[1],
+            "zero_direction_%": baseline_metrics[2],
+
+            "majority_direction_%": majority_metrics[2],
+
+            "RF_MAE": rf_metrics[0],
+            "RF_RMSE": rf_metrics[1],
+            "RF_direction_%": rf_metrics[2],
+
+            "gradient_MAE": gradient_metrics[0],
+            "gradient_RMSE": gradient_metrics[1],
+            "gradient_direction_%": gradient_metrics[2],
         })
 
     result_df = pd.DataFrame(results)
 
+    print("\nPER-STOCK RESULTS")
+    print("-" * 75)
+
     print(result_df.round(4).to_string(index=False))
 
     print("\nOVERALL RESULT")
+    print("-" * 75)
+
     print("Stocks evaluated:", len(result_df))
+    print("Total test records:", result_df["test_records"].sum())
 
     print(
-        "Stocks where Random Forest has lower MAE:",
-        (result_df["model_MAE"] < result_df["baseline_MAE"]).sum()
-    )
-
-    print(
-        "Stocks where Random Forest has better directional accuracy:",
+        "Stocks where Random Forest improves MAE:",
         (
-            result_df["model_direction_%"]
-            > result_df["baseline_direction_%"]
+            result_df["RF_MAE"] < result_df["zero_MAE"]
         ).sum()
     )
+
+    print(
+        "Stocks where Gradient Boosting improves MAE:",
+        (
+            result_df["gradient_MAE"] < result_df["zero_MAE"]
+        ).sum()
+    )
+
+    print(
+        "Stocks where Random Forest improves direction:",
+        (
+            result_df["RF_direction_%"]
+            > result_df["zero_direction_%"]
+        ).sum()
+    )
+
+    print(
+        "Stocks where Gradient Boosting improves direction:",
+        (
+            result_df["gradient_direction_%"]
+            > result_df["zero_direction_%"]
+        ).sum()
+    )
+
+    result_df.to_csv(
+        OUTPUT_FILE,
+        index=False,
+        encoding="utf-8-sig"
+    )
+
+    print("\nSaved evaluation to:", OUTPUT_FILE)
 
 
 if __name__ == "__main__":

@@ -29,16 +29,14 @@ def main():
     prices = pd.read_csv(PRICE_FILE)
     news = pd.read_csv(NEWS_FILE)
 
-    # Parse dates.
     prices["trade_date"] = pd.to_datetime(
-        prices["trade_date"]
+        prices["trade_date"], errors="raise"
     ).dt.normalize()
 
     news["trade_date"] = pd.to_datetime(
-        news["trade_date"]
+        news["trade_date"], errors="raise"
     ).dt.normalize()
 
-    # Sort market data chronologically.
     prices = prices.sort_values(
         ["ticker", "trade_date"]
     ).reset_index(drop=True)
@@ -49,11 +47,9 @@ def main():
     if news.duplicated(["ticker", "trade_date"]).any():
         raise ValueError("Duplicate ticker/trade_date records in news.")
 
-    # Map each news date to the next available trading session.
     mapped_news = []
 
     for ticker, ticker_news in news.groupby("ticker"):
-
         ticker_prices = prices[
             prices["ticker"] == ticker
         ].sort_values("trade_date")
@@ -62,32 +58,28 @@ def main():
             print(f"Warning: No price data for {ticker}")
             continue
 
-        trading_dates = ticker_prices["trade_date"].tolist()
+        trading_dates = pd.DatetimeIndex(ticker_prices["trade_date"])
 
         for _, row in ticker_news.iterrows():
-
-            # Strictly select a trading date AFTER the news date.
-            next_index = pd.DatetimeIndex(
-                trading_dates
-            ).searchsorted(row["trade_date"], side="right")
+            next_index = trading_dates.searchsorted(
+                row["trade_date"], side="right"
+            )
 
             if next_index >= len(trading_dates):
                 print(
                     f"Skipped {ticker} news from "
                     f"{row['trade_date'].date()}: "
-                    "no later trading session in price data."
+                    "no later trading session."
                 )
                 continue
 
             mapped_row = row.copy()
             mapped_row["trade_date"] = trading_dates[next_index]
-
             mapped_news.append(mapped_row)
 
     if mapped_news:
         mapped_news_df = pd.DataFrame(mapped_news)
 
-        # Aggregate multiple news dates if they map to the same session.
         session_news = (
             mapped_news_df.groupby(
                 ["ticker", "trade_date"],
@@ -100,18 +92,26 @@ def main():
                 mixed_count=("mixed_count", "sum"),
                 neutral_count=("neutral_count", "sum"),
                 total_articles=("total_articles", "sum"),
-                unique_sources=("unique_sources", "sum"),
+                source_count_sum=("unique_sources", "sum"),
             )
         )
 
         session_news["has_news"] = 1
 
+        # Retain the original feature name for compatibility.
+        # This is a sum, not a distinct-source count.
+        session_news["unique_sources"] = session_news[
+            "source_count_sum"
+        ]
+
     else:
         session_news = pd.DataFrame(
-            columns=["ticker", "trade_date"] + NEWS_FEATURES + ["has_news"]
+            columns=[
+                "ticker", "trade_date",
+                *NEWS_FEATURES, "has_news", "source_count_sum"
+            ]
         )
 
-    # Join news features to the stock price dataset.
     combined = prices.merge(
         session_news,
         on=["ticker", "trade_date"],
@@ -119,33 +119,52 @@ def main():
         validate="one_to_one"
     )
 
-    # Keep missing news distinct from genuine neutral news.
-    combined["has_news"] = combined["has_news"].fillna(0).astype(int)
+    combined["has_news"] = (
+        combined["has_news"].fillna(0).astype(int)
+    )
 
-    for column in NEWS_FEATURES:
+    combined["sentiment_observed"] = combined["has_news"]
+
+    for column in NEWS_FEATURES + ["source_count_sum"]:
         combined[column] = combined[column].fillna(0)
 
-    # Create the next trading session's prediction target.
-    combined["next_close"] = (
-        combined.groupby("ticker")["close"].shift(-1)
-    )
+    # Calculate the next session's close independently per ticker.
+    grouped = combined.groupby("ticker", sort=False)
+
+    combined["next_close"] = grouped["close"].shift(-1)
 
     combined["next_return"] = (
         combined["next_close"] / combined["close"] - 1
     )
 
-    combined["next_direction"] = (
-    combined["next_return"] > 0
-    ).astype("Int64")
+    combined["next_direction"] = pd.Series(
+        pd.NA, index=combined.index, dtype="Int64"
+    )
 
-    combined.loc[
-    combined["next_return"].isna(),
-    "next_direction"
-    ] = pd.NA
+    valid_target = combined["next_return"].notna()
+
+    combined.loc[valid_target, "next_direction"] = (
+        combined.loc[valid_target, "next_return"] > 0
+    ).astype(int)
 
     combined = combined.sort_values(
         ["ticker", "trade_date"]
     ).reset_index(drop=True)
+
+    if combined.duplicated(["ticker", "trade_date"]).any():
+        raise ValueError("Duplicate records after merging.")
+
+    # Verify that next_close is the next row's close for the same ticker.
+    expected_next_close = (
+        combined.groupby("ticker")["close"].shift(-1)
+    )
+
+    valid = combined["next_close"].notna()
+
+    if not combined.loc[valid, "next_close"].equals(
+        expected_next_close.loc[valid]
+    ):
+        raise ValueError("Next-day target validation failed.")
 
     combined.to_csv(
         OUTPUT_FILE,
@@ -156,21 +175,18 @@ def main():
     print("\nDATASET SUMMARY")
     print("Total price records:", len(combined))
     print("Unique tickers:", combined["ticker"].nunique())
-    print("Records with news:", combined["has_news"].sum())
-    print("Records without news:", (combined["has_news"] == 0).sum())
-    print("Records with next-day target:", combined["next_return"].notna().sum())
+    print("Records with observed news:", int(combined["has_news"].sum()))
+    print("Records without news:", int((combined["has_news"] == 0).sum()))
+    print("Records with next-day target:", int(valid_target.sum()))
+    print("Missing next-day targets:", int((~valid_target).sum()))
 
     print("\nNEWS-ALIGNED RECORDS")
-
     print(
         combined.loc[
             combined["has_news"] == 1,
             [
-                "ticker",
-                "trade_date",
-                "average_sentiment",
-                "total_articles",
-                "next_return",
+                "ticker", "trade_date", "average_sentiment",
+                "total_articles", "source_count_sum", "next_return"
             ]
         ].to_string(index=False)
     )

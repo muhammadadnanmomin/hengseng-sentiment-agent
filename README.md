@@ -258,3 +258,20 @@ See [`reports/FINAL_ASSESSMENT_REPORT.md`](reports/FINAL_ASSESSMENT_REPORT.md) f
 ---
 
 **Disclaimer:** This project is for educational and research purposes only. It does not provide financial advice or guaranteed stock-price predictions.
+
+## Latest Next-Trading-Session Forecast
+
+The project now generates an experimental next-session forecast for all
+10 configured assets using the latest available market data (**2026-12-03**).
+
+- Historical training records: **4,756**
+- Forecast coverage: **10 assets (5 HKEX, 5 KRX)**
+- Random Forest / Gradient Boosting direction agreement: **6/10**
+- Output: `data/processed/next_day_forecast.csv`
+
+The forecast file passed structural checks: 10 unique tickers, no missing
+required values, and consistent predicted-price calculations.
+
+**Important:** These are price-only experimental forecasts, not validated
+trading signals. Sentiment features are not used in these forecasts.
+Actual next-session outcomes are required to evaluate forecast accuracy.
